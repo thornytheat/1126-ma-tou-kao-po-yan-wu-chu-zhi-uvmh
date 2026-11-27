@@ -2,6 +2,8 @@ import json
 from dataclasses import asdict
 from pathlib import Path
 from .tide_slices.wind_windows import adjust_weather
+from .tide_slices.resumption import COLUMN_LABELS as RESUMPTION_COLUMNS
+from .tide_slices.resumption import release_plan, release_ledger, reconciled, summarize
 from .dwell_estimator.backtesting import compare_k, readable
 from .queue_pressure.calibration_review import replay_outcomes
 from .berth_assignment.switching import try_exceptions
@@ -18,7 +20,7 @@ SAMPLE = Path(__file__).resolve().parents[2] / "sample_data"
 def load(name):
     return json.loads((SAMPLE / name).read_text(encoding="utf-8"))
 
-def run(capacity: int | None=None) -> dict:
+def run(capacity: int | None=None, ledger=None) -> dict:
     cap = 7 if capacity is None else capacity
     if type(cap) is not int or not 1<=cap<=100:
         raise ValueError("排靠航次数应在 1 至 100")
@@ -28,12 +30,16 @@ def run(capacity: int | None=None) -> dict:
     past=load("completed_calls.json")
     inbox=register_notices(load("pilot_notices.json"),moment)
     fleet=inbox.active
-    windows=plan_from_hydro(fleet,load("harbor_tidal_bulletin.json"),controls["berths"],moment,controls["horizon"])
+    hydro_windows=plan_from_hydro(fleet,load("harbor_tidal_bulletin.json"),controls["berths"],moment,controls["horizon"])
     constraints=load("pilot_wind_forecasts.json")
-    windows,weather_notes=adjust_weather(windows,constraints["reports"],constraints["policy"],moment)
+    windows,weather_notes=adjust_weather(hydro_windows,constraints["reports"],constraints["policy"],moment)
     prior_error=readable(compare_k(past,[(620,755),(755,890)]))
     model=learn(past,moment)
     estimated=estimate_all(model,fleet,windows,controls["yard"])
+    shift=f"本班@{moment}"
+    resumption=release_plan(fleet,hydro_windows,estimated,constraints["reports"],constraints["policy"],moment,shift)
+    book_of_record=ledger.record(shift,resumption) if ledger is not None else release_ledger((),resumption)
+    release_rows=reconciled(book_of_record,resumption)
     queue_labels=load("anchorage_outcomes.json")
     pressure_replay=train_pressure(queue_labels,controls["training_cutoff"]-110,controls["training_cutoff"])
     queue_accuracy=replay_outcomes(pressure_replay,queue_labels,controls["training_cutoff"],moment)
@@ -57,6 +63,7 @@ def run(capacity: int | None=None) -> dict:
     series=[{"label":"接收申报","value":len(inbox.events)},
             {"label":"正式航次","value":len(fleet)},
             {"label":"有潮窗","value":sum(bool(parts) for parts in windows.values())},
+            {"label":"可复航放行","value":sum(row.release for row in release_rows)},
             {"label":"可自动评估","value":sum(not app.manual for app in applications)},
             {"label":"已排靠泊","value":sum(bool(x.berth) for x in assignments)}]
     return {
@@ -70,8 +77,10 @@ def run(capacity: int | None=None) -> dict:
         "stages":[
             {"title":"报港去重","summary":f"有效航次 {len(fleet)} 个，保留撤港及同权冲突证据",
              "records":[*inbox.events,*line_workload(inbox)]},
-            {"title":"潮汐切片","summary":f"共 {sum(map(len,windows.values()))} 段安全泊位窗口",
-             "records":summarize_windows(windows)+weather_notes},
+            {"title":"潮汐切片","summary":f"共 {sum(map(len,windows.values()))} 段安全泊位窗口，本班可复航放行 {sum(row.release for row in release_rows)} 个航次",
+             "records":[*summarize_windows(windows),*weather_notes],
+             "release":summarize(release_rows),
+             "release_columns":RESUMPTION_COLUMNS},
             {"title":"滞港估计","summary":f"参考 {len(model.references)} 个结案航次",
              "records":duration_evidence(estimated,model)+prior_error},
             {"title":"候泊风险","summary":f"使用 {pressure.rows} 条早期结案拟合和后续结案校准",

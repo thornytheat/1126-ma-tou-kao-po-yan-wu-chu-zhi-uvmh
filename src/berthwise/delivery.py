@@ -11,6 +11,7 @@ from flask import Flask, jsonify, render_template, request
 from werkzeug.exceptions import BadRequest, RequestEntityTooLarge, UnsupportedMediaType
 
 from .pipeline import run
+from .tide_slices.resumption import ReleaseLedger
 
 MODULES = (('vessel_notices', '报港去重'), ('tide_slices', '潮汐切片'), ('dwell_estimator', '滞港估计'), ('queue_pressure', '候泊风险'), ('berth_assignment', '靠泊调配'), ('turnaround_review', '滞港复核'))
 application = Flask(__name__, static_folder="web/static", template_folder="web/templates")
@@ -19,10 +20,11 @@ application.json.sort_keys = False
 application.json.sort_keys = False
 _initial_snapshot = None
 _initial_lock = Lock()
+_release_ledger = ReleaseLedger()
 
 
 def snapshot(capacity=None):
-    business_result = run(capacity)
+    business_result = run(capacity, ledger=_release_ledger)
     if len(business_result["stages"]) != len(MODULES):
         raise RuntimeError("运行证据缺少业务环节")
     content = json.dumps(business_result, ensure_ascii=False, allow_nan=False, sort_keys=True)

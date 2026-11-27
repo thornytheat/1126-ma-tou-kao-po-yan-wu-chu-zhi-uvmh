@@ -116,6 +116,15 @@ function renderEvidence() {
     byId('evidence-heading').textContent = selected.title;
     byId('evidence-summary').textContent = selected.summary;
     renderTable(byId('stage-records'), selected.records || [], selected.columns);
+    if (selected.release?.length) {
+        const detail = named('details');
+        detail.open = true;
+        detail.append(named('summary', `风限复航放行 ${selected.release.filter((row) => row.release).length} / ${selected.release.length} 个航次`));
+        const records = named('div');
+        renderTable(records, selected.release, selected.release_columns);
+        detail.append(records);
+        byId('stage-records').append(detail);
+    }
     if (selected.errors?.length) {
         const issues = named('details');
         issues.append(named('summary', `隔离 ${selected.errors.length} 条记录`));
